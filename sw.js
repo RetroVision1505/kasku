@@ -1,9 +1,9 @@
 /* Service worker Kasku: aplikasi tetap terbuka saat offline.
    Strategi: tampilkan dari cache dulu, perbarui diam-diam di belakang.
    Versi baru terlihat pada pembukaan berikutnya. */
-const CACHE = 'kasku-shell-v7';
+const CACHE = 'kasku-shell-v14';
 const SHELL = [
-  './', './index.html', './manifest.json',
+  './', './index.html', './style.css', './manifest.json',
   './jakarta.woff2',
   './icon-192.png', './icon-512.png', './icon-maskable-512.png',
   './apple-touch-icon.png', './favicon.svg'
