@@ -13,12 +13,13 @@
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preload" href="jakarta.woff2" as="font" type="font/woff2" crossorigin>
 <script>
-/* Terapkan tema dan status kunci sebelum render pertama supaya tidak berkedip. */
+/* Terapkan tema, mode layar, dan status kunci sebelum render pertama supaya tidak berkedip. */
 try {
   var d = JSON.parse(localStorage.getItem('ft:data') || '{}');
-  var t = d && d.settings && d.settings.theme;
-  if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t;
-  if (d && d.settings && d.settings.pinHash) document.documentElement.dataset.locked = '1';
+  var s = d && d.settings;
+  if (s && (s.theme === 'light' || s.theme === 'dark')) document.documentElement.dataset.theme = s.theme;
+  if (s && ['mobile', 'tablet', 'desktop'].indexOf(s.layoutMode) >= 0) document.documentElement.dataset.layout = s.layoutMode;
+  if (s && s.pinHash) document.documentElement.dataset.locked = '1';
 } catch (e) {}
 </script>
 <link rel="stylesheet" href="style.css">
@@ -33,8 +34,11 @@ try {
 </button>
 
 <nav class="nav" aria-label="Menu utama">
+  <div class="pc-brand"><span class="dot">K</span><span>Kasku</span></div>
   <ul id="nav"></ul>
+  <button type="button" class="pc-cta" data-a="add">+ Catat transaksi</button>
 </nav>
+
 
 <div class="sheet-wrap" id="sheetWrap" hidden>
   <div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" tabindex="-1">
@@ -93,7 +97,7 @@ function fresh() {
   return {
     app: APP, version: SCHEMA,
     meta: { createdAt: t, updatedAt: t, lastBackupAt: null },
-    settings: { theme: 'auto', pinHash: '', bioId: '', hideBalance: false },
+    settings: { theme: 'auto', layoutMode: 'auto', pinHash: '', bioId: '', hideBalance: false },
     wallets: [],
     categories: DEFAULT_CATS.map(([name, type, icon]) => ({ id: uid(), name, type, icon })),
     transactions: [],
@@ -112,7 +116,7 @@ function validate(d) {
 function normalize(d) {
   const out = { app: APP, version: SCHEMA };
   out.meta = Object.assign({ createdAt: nowISO(), updatedAt: nowISO(), lastBackupAt: null }, d.meta || {});
-  out.settings = Object.assign({ theme: 'auto', pinHash: '', bioId: '' }, d.settings || {});
+  out.settings = Object.assign({ theme: 'auto', layoutMode: 'auto', pinHash: '', bioId: '', hideBalance: false }, d.settings || {});
   for (const k of LISTS) out[k] = d[k];
   out.categories = out.categories.map(c => (c && ICON_KEYS[c.icon]) ? Object.assign({}, c, { icon: ICON_KEYS[c.icon] }) : c);
   return out;
@@ -165,7 +169,7 @@ const CAT_EMOJI = ['🍜', '☕', '🛒', '🛍️', '🚌', '⛽', '🏠', '�
 
 /* ---------- state UI ---------- */
 const nowKey = () => ymd().slice(0, 7);
-const state = { q: '', tf: 'all', txView: 'list', selectedDay: '', plan: 'goal', persisted: null, installed: matchMedia('(display-mode: standalone)').matches, firstPaint: true, month: nowKey(), bioSupported: false };
+const state = { q: '', tf: 'all', txView: 'list', selectedDay: '', homeDay: ymd(), plan: 'goal', persisted: null, installed: matchMedia('(display-mode: standalone)').matches, firstPaint: true, month: nowKey(), bioSupported: false };
 let deferredInstall = null;
 const tabNow = () => { const h = (location.hash || '').replace(/^#\/?/, ''); return TABS.some(t => t[0] === h) ? h : 'beranda'; };
 
@@ -293,7 +297,13 @@ document.addEventListener('visibilitychange', () => {
 });
 
 /* ---------- tema ---------- */
+function applyLayout() {
+  const m = db.settings.layoutMode, el = document.documentElement;
+  if (['mobile', 'tablet', 'desktop'].includes(m)) el.dataset.layout = m;
+  else delete el.dataset.layout;
+}
 function applyTheme() {
+  applyLayout();
   const t = db.settings.theme, el = document.documentElement;
   if (t === 'light' || t === 'dark') el.dataset.theme = t; else delete el.dataset.theme;
   requestAnimationFrame(() => {
@@ -523,6 +533,46 @@ function walletCards(bal) {
     <button class="wc add" data-a="wallet-add" aria-label="Tambah dompet"><span class="plus" aria-hidden="true">+</span><span>Dompet</span></button></div>`;
 }
 
+function homeCalendarWidget() {
+  const key = nowKey();
+  const [y, m] = key.split('-').map(Number);
+  const firstDow = new Date(y, m - 1, 1).getDay();
+  const daysInMonth = new Date(y, m, 0).getDate();
+  const todayStr = ymd();
+  if (!String(state.homeDay).startsWith(key)) state.homeDay = todayStr;
+  const byDay = new Map();
+  for (const t of db.transactions) {
+    if (!String(t.date).startsWith(key)) continue;
+    const cur = byDay.get(t.date) || { i: 0, o: 0 };
+    if (t.type === 'in') cur.i += amt(t);
+    else if (t.type === 'out') cur.o += amt(t);
+    byDay.set(t.date, cur);
+  }
+  const dows = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+  let cells = '';
+  for (let i = 0; i < firstDow; i++) cells += '<span class="cal-cell empty-cell" aria-hidden="true"></span>';
+  for (let d = 1; d <= daysInMonth; d++) {
+    const ds = `${key}-${String(d).padStart(2, '0')}`;
+    const v = byDay.get(ds) || { i: 0, o: 0 };
+    const cls = ['cal-cell'];
+    if (ds === todayStr) cls.push('today');
+    if (v.i > 0 && v.o > 0) cls.push('has-both');
+    else if (v.o > 0) cls.push('has-out');
+    else if (v.i > 0) cls.push('has-in');
+    const mini = v.o > 0 ? `−${compact(v.o)}` : v.i > 0 ? `+${compact(v.i)}` : '';
+    const sel = state.homeDay === ds;
+    cells += `<button type="button" class="${cls.join(' ')}" data-a="home-day" data-v="${ds}" aria-pressed="${sel}"><span class="dn">${d}</span><span class="dv">${esc(mini)}</span></button>`;
+  }
+  const dayTxs = db.transactions.filter(t => t.date === state.homeDay).sort(cmpTx);
+  const listHTML = dayTxs.length
+    ? `<div class="txl home-cal-tx">${dayTxs.map(txRow).join('')}</div>`
+    : `<p class="hint" style="margin:10px 4px 0;text-align:center">Belum ada transaksi pada ${esc(dayLabel(state.homeDay))}.</p>`;
+  return `<section class="sec">
+    <div class="sec-head"><h2>Kalender · ${esc(dayLabel(state.homeDay))}</h2><button type="button" class="lnk" data-a="add-date" data-v="${esc(state.homeDay)}">+ Catat</button></div>
+    <div class="cal-panel home-cal"><div class="cal-dow">${dows.map(x => `<span>${x}</span>`).join('')}</div><div class="cal-grid">${cells}</div></div>
+    ${listHTML}
+  </section>`;
+}
 function viewBeranda() {
   const h = new Date().getHours();
   const hi = h < 11 ? 'Selamat pagi' : h < 15 ? 'Selamat siang' : h < 18 ? 'Selamat sore' : 'Selamat malam';
@@ -530,7 +580,7 @@ function viewBeranda() {
   const hide = !!db.settings.hideBalance;
   const bal = balances(), total = [...bal.values()].reduce((s, v) => s + v, 0);
   const totalStr = hide ? '••••••' : (total < 0 ? '−' : '') + nf.format(Math.abs(total));
-  const mt = monthTotals(nowKey()), prevMt = monthTotals(shiftMonth(nowKey(), -1)), recent = db.transactions.slice().sort(cmpTx).slice(0, 5);
+  const mt = monthTotals(nowKey()), prevMt = monthTotals(shiftMonth(nowKey(), -1)), recent = db.transactions.slice().sort(cmpTx).slice(0, 6);
   const n = daysSinceBackup();
   const notice = !storageOk
     ? `<div class="notice"><span><b>Penyimpanan tidak aktif.</b> Data hilang saat halaman ditutup.</span></div>`
@@ -538,21 +588,40 @@ function viewBeranda() {
       ? `<div class="notice"><span><b>Saatnya cadangkan data.</b> ${n === null ? 'Belum pernah dicadangkan.' : `Terakhir ${n} hari lalu.`}</span><button class="btn small" data-a="export">Ekspor</button></div>` : '';
   const ds = dueSoon();
   const dueNote = ds.length ? `<div class="notice"><span><b>Jatuh tempo.</b> ${ds.length} hutang/piutang jatuh tempo dalam 7 hari atau sudah lewat.</span><button class="btn small" data-a="go-debt">Lihat</button></div>` : '';
+  const topGoals = db.goals.map(g => [g, goalInfo(g)]).filter(([, i]) => i.pct < 1).slice(0, 2);
+  const goalWidget = topGoals.length
+    ? `<section class="sec"><div class="sec-head"><h2>Target tabungan</h2><a class="meta lnk" href="#/rencana">Lihat semua</a></div>${topGoals.map(([g, i]) => gcard('goal-open', g.id, g.icon, g.name, '', `${rupiah(i.saved)} dari ${rupiah(i.target)}`, i)).join('')}</section>`
+    : '';
   return `
-  <header class="top"><p class="date">${esc(date)}</p><h1>${hi}! 👋</h1></header>
+  <header class="top">
+    <div><p class="date">${esc(date)}</p><h1>${hi}! 👋</h1></div>
+    <div class="pc-quick">
+      <button type="button" class="btn small" data-a="add-type" data-v="out">− Pengeluaran</button>
+      <button type="button" class="btn small" data-a="add-type" data-v="in">+ Pemasukan</button>
+      <button type="button" class="btn small" data-a="add-type" data-v="transfer">⇄ Transfer</button>
+    </div>
+  </header>
   ${dueNote}${notice}
-  <section class="hero ${state.firstPaint ? 'enter' : ''}" aria-labelledby="h-total">
-    <div class="hero-head"><p class="hero-label" id="h-total">Total saldo</p>
-      <button type="button" class="eye-btn" data-a="toggle-hide" aria-pressed="${hide}" aria-label="${hide ? 'Tampilkan saldo' : 'Sembunyikan saldo'}">${svg(hide ? 'eyeOff' : 'eye')}</button></div>
-    <p class="hero-amount ${heroSizeClass(totalStr)}"><span class="cur">Rp</span><span class="num">${totalStr}</span></p>
-    <span class="chip">${esc(monthLabel(nowKey()))}</span>
-  </section>
-  ${flowCards(mt.i, mt.o, hide, prevMt)}
-  <section class="sec"><div class="sec-head"><h2>Dompet</h2>${db.wallets.length ? `<span class="meta">${db.wallets.length} dompet</span>` : ''}</div>
-    ${db.wallets.length ? walletCards(bal) : empty('👛', 'w1', 'Belum ada dompet', 'Yuk tambah yang pertama! Bisa tunai, rekening bank, atau e-wallet.', '<button class="btn primary cta" data-a="wallet-add">Tambah dompet</button>')}</section>
-  ${budgetHome()}
-  <section class="sec"><div class="sec-head"><h2>Transaksi terakhir</h2>${recent.length ? '<a class="meta lnk" href="#/transaksi">Lihat semua</a>' : ''}</div>
-    ${recent.length ? `<div class="txl">${recent.map(txRow).join('')}</div>` : empty('🧾', 'w3', 'Belum ada transaksi', 'Catatan pemasukan dan pengeluaranmu akan muncul di sini.', db.wallets.length ? '<button class="btn primary cta" data-a="add">Catat transaksi</button>' : '')}</section>`;
+  <div class="pc-grid">
+    <div class="pc-col">
+      <section class="hero ${state.firstPaint ? 'enter' : ''}" aria-labelledby="h-total">
+        <div class="hero-head"><p class="hero-label" id="h-total">Total saldo</p>
+          <button type="button" class="eye-btn" data-a="toggle-hide" aria-pressed="${hide}" aria-label="${hide ? 'Tampilkan saldo' : 'Sembunyikan saldo'}">${svg(hide ? 'eyeOff' : 'eye')}</button></div>
+        <p class="hero-amount ${heroSizeClass(totalStr)}"><span class="cur">Rp</span><span class="num">${totalStr}</span></p>
+        <span class="chip">${esc(monthLabel(nowKey()))}</span>
+      </section>
+      ${flowCards(mt.i, mt.o, hide, prevMt)}
+      <section class="sec"><div class="sec-head"><h2>Dompet</h2>${db.wallets.length ? `<span class="meta">${db.wallets.length} dompet</span>` : ''}</div>
+        ${db.wallets.length ? walletCards(bal) : empty('👛', 'w1', 'Belum ada dompet', 'Yuk tambah yang pertama! Bisa tunai, rekening bank, atau e-wallet.', '<button class="btn primary cta" data-a="wallet-add">Tambah dompet</button>')}</section>
+    </div>
+    <div class="pc-col">
+      ${homeCalendarWidget()}
+      ${budgetHome()}
+      ${goalWidget}
+      <section class="sec"><div class="sec-head"><h2>Transaksi terakhir</h2>${recent.length ? '<a class="meta lnk" href="#/transaksi">Lihat semua</a>' : ''}</div>
+        ${recent.length ? `<div class="txl">${recent.map(txRow).join('')}</div>` : empty('🧾', 'w3', 'Belum ada transaksi', 'Catatan pemasukan dan pengeluaranmu akan muncul di sini.', db.wallets.length ? '<button class="btn primary cta" data-a="add">Catat transaksi</button>' : '')}</section>
+    </div>
+  </div>`;
 }
 function txHay(t) {
   if (t.type === 'goal' || t.type === 'debt') {
@@ -606,16 +675,21 @@ function calendarHTML(key) {
 }
 function txListHTML() {
   const key = state.month, all = db.transactions.filter(t => String(t.date).startsWith(key));
-  const cal = state.txView === 'cal' ? calendarHTML(key) : '';
+  const isCal = state.txView === 'cal';
+  const cal = isCal ? `<div>${calendarHTML(key)}</div>` : '';
   const list = all.filter(txMatch).sort(cmpTx);
-  if (!all.length) return `${cal}<div class="sec">${empty('📝', 'w2', 'Belum ada transaksi bulan ini', 'Ketuk tombol + untuk mencatat pemasukan, pengeluaran, atau transfer antar dompet.', '<button class="btn primary cta" data-a="add">Catat transaksi</button>')}</div>`;
-  if (!list.length) return `${cal}<div class="sec">${empty('🔍', 'w1', 'Tidak ada yang cocok', state.selectedDay ? 'Tidak ada transaksi pada tanggal yang dipilih.' : 'Coba kata kunci lain atau ganti filter jenis.', `<button class="btn cta" data-a="${state.selectedDay ? 'cal-clear' : 'tx-clear'}">${state.selectedDay ? 'Tampilkan semua tanggal' : 'Hapus pencarian'}</button>`)}</div>`;
-  let body = '', last = '';
-  for (const t of list) {
-    if (t.date !== last) { body += `${last ? '</div>' : ''}<p class="day">${esc(dayLabel(t.date))}</p><div class="txl">`; last = t.date; }
-    body += txRow(t);
+  let right = '';
+  if (!all.length) right = `<div class="sec">${empty('📝', 'w2', 'Belum ada transaksi bulan ini', 'Ketuk tombol + untuk mencatat pemasukan, pengeluaran, atau transfer antar dompet.', '<button class="btn primary cta" data-a="add">Catat transaksi</button>')}</div>`;
+  else if (!list.length) right = `<div class="sec">${empty('🔍', 'w1', 'Tidak ada yang cocok', state.selectedDay ? 'Tidak ada transaksi pada tanggal yang dipilih.' : 'Coba kata kunci lain atau ganti filter jenis.', `<button class="btn cta" data-a="${state.selectedDay ? 'cal-clear' : 'tx-clear'}">${state.selectedDay ? 'Tampilkan semua tanggal' : 'Hapus pencarian'}</button>`)}</div>`;
+  else {
+    let body = '', last = '';
+    for (const t of list) {
+      if (t.date !== last) { body += `${last ? '</div>' : ''}<p class="day">${esc(dayLabel(t.date))}</p><div class="txl">`; last = t.date; }
+      body += txRow(t);
+    }
+    right = body + '</div>';
   }
-  return cal + body + '</div>';
+  return isCal ? `<div class="cal-split">${cal}<div>${right}</div></div>` : right;
 }
 function viewTransaksi() {
   const key = state.month, mt = monthTotals(key), prevMt = monthTotals(shiftMonth(key, -1));
@@ -638,15 +712,21 @@ function viewAnalisis() {
   return `
   <header class="top"><h1>Analisis</h1></header>
   <div class="monthbar"><button data-a="month" data-v="-1" aria-label="Bulan sebelumnya">${svg('left', 'width="20" height="20"')}</button><span class="m">${esc(monthLabel(key))}</span><button data-a="month" data-v="1" aria-label="Bulan berikutnya">${svg('right', 'width="20" height="20"')}</button></div>
-  ${flowCards(mt.i, mt.o, false, prevMt)}
-  <div class="net"><span class="k">Selisih bulan ini</span><span class="v ${net >= 0 ? 'pos' : 'neg'}">${net < 0 ? '−' : net > 0 ? '+' : ''}${rupiah(Math.abs(net))}</span></div>
-  <section class="sec"><div class="sec-head"><h2>Pengeluaran per kategori</h2></div>
-    ${ranked ? `<div class="panel">${ranked}</div>` : empty('📊', 'w4', 'Belum ada pengeluaran bulan ini', 'Catat pengeluaran dan kamu bisa lihat ke mana uangmu paling banyak pergi.', '')}</section>
-  <section class="sec"><div class="sec-head"><h2>Tren 6 bulan</h2></div>
-    ${hasAny ? `<div class="panel">${trendChart(key)}</div>` : empty('📈', 'w3', 'Belum ada data tren', 'Grafik pemasukan dan pengeluaran muncul setelah kamu mencatat transaksi.', '')}</section>
-  <section class="sec"><div class="sec-head"><h2>Budget</h2></div>
-    ${brows.length ? `<div class="panel">${brows.map(meter).join('')}<button class="btn cta" data-a="budget-list">Atur budget</button></div>`
-      : empty('🎯', 'w1', 'Belum ada budget', 'Tetapkan batas pengeluaran bulanan per kategori, dan kamu diingatkan saat hampir habis.', '<button class="btn primary cta" data-a="budget-list">Atur budget</button>')}</section>`;
+  <div class="pc-grid">
+    <div class="pc-col">
+      ${flowCards(mt.i, mt.o, false, prevMt)}
+      <div class="net ${net >= 0 ? 'pos' : 'neg'}"><span>Selisih bulan ini</span><b>${net < 0 ? '−' : net > 0 ? '+' : ''}${rupiah(Math.abs(net))}</b></div>
+      <section class="sec"><div class="sec-head"><h2>Tren 6 bulan</h2></div>
+        ${hasAny ? `<div class="panel">${trendChart(key)}</div>` : empty('📈', 'w3', 'Belum ada data tren', 'Grafik pemasukan dan pengeluaran muncul setelah kamu mencatat transaksi.', '')}</section>
+    </div>
+    <div class="pc-col">
+      <section class="sec"><div class="sec-head"><h2>Pengeluaran per kategori</h2></div>
+        ${ranked ? `<div class="panel">${ranked}</div>` : empty('📊', 'w4', 'Belum ada pengeluaran bulan ini', 'Catat pengeluaran dan kamu bisa lihat ke mana uangmu paling banyak pergi.', '')}</section>
+      <section class="sec"><div class="sec-head"><h2>Budget</h2></div>
+        ${brows.length ? `<div class="panel">${brows.map(meter).join('')}<button class="btn cta" data-a="budget-list">Atur budget</button></div>`
+          : empty('🎯', 'w1', 'Belum ada budget', 'Tetapkan batas pengeluaran bulanan per kategori, dan kamu diingatkan saat hampir habis.', '<button class="btn primary cta" data-a="budget-list">Atur budget</button>')}</section>
+    </div>
+  </div>`;
 }
 function goalsHTML() {
   if (!db.goals.length) return empty('🎯', 'w1', 'Belum ada goal', 'Mau nabung buat apa? Dana darurat, liburan, atau gadget baru, tetapkan targetnya di sini.', '<button class="btn primary cta" data-a="goal-add">Tambah goal</button>');
@@ -709,6 +789,12 @@ function viewPengaturan() {
         <button data-a="theme" data-v="auto" aria-pressed="${th === 'auto'}">Otomatis</button>
         <button data-a="theme" data-v="light" aria-pressed="${th === 'light'}">Terang</button>
         <button data-a="theme" data-v="dark" aria-pressed="${th === 'dark'}">Gelap</button></div></div>
+    <div class="row stack"><div><p class="t">Mode layar</p><p class="d">Menyesuaikan ukuran layar HP, iPad, atau PC.</p></div>
+      <div class="seg" role="group" aria-label="Mode layar">
+        <button data-a="layout" data-v="auto" aria-pressed="${(db.settings.layoutMode || 'auto') === 'auto'}">Otomatis</button>
+        <button data-a="layout" data-v="mobile" aria-pressed="${db.settings.layoutMode === 'mobile'}">HP</button>
+        <button data-a="layout" data-v="tablet" aria-pressed="${db.settings.layoutMode === 'tablet'}">iPad</button>
+        <button data-a="layout" data-v="desktop" aria-pressed="${db.settings.layoutMode === 'desktop'}">PC</button></div></div>
   </div></section>
   <section class="group"><h2>Data</h2><div class="card">
     <div class="row"><div><p class="t">Ekspor cadangan</p><p class="d">Cadangan terakhir: ${esc(last)}</p></div><div class="r"><button class="btn small primary" data-a="export">Ekspor</button></div></div>
@@ -732,8 +818,9 @@ let lastTab = null;
 function render() {
   const tab = tabNow(), keep = tab === lastTab ? scrollY : 0;
   $('#view').innerHTML = VIEWS[tab]();
+  const isPc = db.settings.layoutMode === 'desktop' || (db.settings.layoutMode !== 'mobile' && db.settings.layoutMode !== 'tablet' && innerWidth >= 1024);
   $('#nav').innerHTML = TABS.map(([id, label, ic]) =>
-    `<li><a href="#/${id}" aria-label="${label}" ${id === tab ? 'aria-current="page"' : ''}>${svg(ic)}${id === tab ? `<span>${label}</span>` : ''}</a></li>`).join('');
+    `<li><a href="#/${id}" aria-label="${label}" ${id === tab ? 'aria-current="page"' : ''}>${svg(ic)}${(id === tab || isPc) ? `<span>${label}</span>` : ''}</a></li>`).join('');
   $('#fab').hidden = tab === 'pengaturan';
   const names = { beranda: 'Beranda', transaksi: 'Transaksi', analisis: 'Analisis', rencana: 'Rencana', pengaturan: 'Pengaturan' };
   document.title = (tab === 'beranda' ? '' : names[tab] + ' · ') + 'Kasku';
@@ -1329,6 +1416,9 @@ document.addEventListener('click', e => {
     case 'p-key': onPinSetupKey(v); break;
     case 'p-del': if (form.buf && form.buf.length) { form.buf = form.buf.slice(0, -1); showForm(); } break;
     case 'add': openTx(); break;
+    case 'add-type': openTx(); if (form.kind === 'tx') { form.type = v; form.categoryId = ''; form.toWalletId = ''; showForm(); } break;
+    case 'add-date': openTx(); if (form.kind === 'tx') { form.date = v; showForm(); } break;
+    case 'home-day': state.homeDay = v; render(); break;
     case 'tx-edit': openTxAny(id); break;
     case 'goal-add': openGoal(); break;
     case 'goal-open': showGoalActions(id); break;
@@ -1361,6 +1451,7 @@ document.addEventListener('click', e => {
     case 'plan': state.plan = v; render(); break;
     case 'toggle-hide': commit(d => { d.settings.hideBalance = !d.settings.hideBalance; }); render(); break;
     case 'theme': commit(d => { d.settings.theme = v; }); applyTheme(); render(); break;
+    case 'layout': commit(d => { d.settings.layoutMode = v; }); applyLayout(); render(); break;
     case 'f-type': form.type = v; form.categoryId = ''; form.toWalletId = ''; showForm(); break;
     case 'f-cat': form.categoryId = v; showForm(); break;
     case 'f-wallet': form.walletId = v; if (form.toWalletId === v) form.toWalletId = ''; showForm(); break;
@@ -1412,6 +1503,7 @@ document.addEventListener('keydown', e => {
 });
 $('#file').addEventListener('change', e => { const f = e.target.files[0]; e.target.value = ''; importFile(f); });
 addEventListener('hashchange', render);
+addEventListener('resize', () => { if ((db.settings.layoutMode || 'auto') === 'auto') render(); });
 addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredInstall = e; if (tabNow() === 'pengaturan') render(); });
 addEventListener('appinstalled', () => { deferredInstall = null; state.installed = true; render(); toast('Kasku terpasang di layar utama'); });
 addEventListener('storage', e => { if (e.key === KEY) { db = load(); applyTheme(); render(); } });
